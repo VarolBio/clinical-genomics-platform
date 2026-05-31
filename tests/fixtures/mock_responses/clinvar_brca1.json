@@ -1,0 +1,12 @@
+{
+  "variation_id": "16126",
+  "assertions": [
+    {
+      "accession": "RCV000047604",
+      "clinical_significance": "Pathogenic",
+      "review_status": "criteria provided, multiple submitters, no conflicts",
+      "traits": [{"trait_name": "Breast-ovarian cancer, familial 1"}],
+      "last_evaluated": "2020-01-15"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# Bioinformatics CLI tools for normalization validation (bcftools norm, samtools).
+FROM staphb/bcftools:1.19
+
+WORKDIR /data
+ENTRYPOINT ["bcftools"]

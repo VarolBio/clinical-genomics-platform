@@ -1,0 +1,25 @@
+[
+  {
+    "most_severe_consequence": "missense_variant",
+    "colocated_variants": [
+      {
+        "id": "RCV000047604",
+        "clin_sig": ["pathogenic"],
+        "allele_string": "G/A"
+      }
+    ],
+    "transcript_consequences": [
+      {
+        "gene_symbol": "BRCA1",
+        "transcript_id": "ENST00000357654",
+        "consequence_terms": ["missense_variant"],
+        "hgvsc": "ENST00000357654.3:c.5266C>A",
+        "hgvsp": "ENST00000357654.3:p.His1756Asn",
+        "impact": "MODERATE",
+        "canonical": 1,
+        "cadd": {"phred": 28.3},
+        "revel": 0.782
+      }
+    ]
+  }
+]

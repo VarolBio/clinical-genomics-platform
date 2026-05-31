@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clinical-genomics-platform"
+version = "0.5.0"
+description = "Last-mile clinical genomics: longitudinal variant reclassification monitoring"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "Clinical Genomics Platform" }]
+dependencies = [
+    "click>=8.1",
+    "ga4gh.vrs>=2.0",
+    "pydantic>=2.5",
+    "pydantic-settings>=2.1",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.1",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=4.1",
+    "ruff>=0.4",
+]
+llm = [
+    "anthropic>=0.39",
+]
+api = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+]
+
+[project.scripts]
+cgplatform = "clinical_genomics.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/clinical_genomics"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/clinical_genomics/web" = "clinical_genomics/web"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

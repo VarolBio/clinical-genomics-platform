@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clinical Genomics — Review Queue</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #1a1a1a; }
+    body { margin: 0; display: grid; grid-template-columns: 320px 1fr; min-height: 100vh; }
+    aside { border-right: 1px solid #ddd; padding: 1rem; background: #f8f9fa; }
+    main { padding: 1.5rem; }
+    .item { padding: 0.75rem; border: 1px solid #ccc; border-radius: 6px; margin-bottom: 0.5rem; cursor: pointer; background: #fff; }
+    .item.active { border-color: #2563eb; background: #eff6ff; }
+    .badge { display: inline-block; font-size: 0.75rem; padding: 0.15rem 0.4rem; border-radius: 4px; background: #e5e7eb; }
+    textarea { width: 100%; min-height: 120px; font-family: inherit; }
+    button { margin-right: 0.5rem; margin-top: 0.5rem; padding: 0.4rem 0.8rem; cursor: pointer; }
+    .warn { background: #fef3c7; border: 1px solid #f59e0b; padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; }
+    .audit { font-size: 0.85rem; color: #555; }
+    label { display: block; margin-top: 0.75rem; font-weight: 600; }
+    input[type=text] { width: 100%; padding: 0.4rem; }
+  </style>
+</head>
+<body>
+  <aside>
+    <h2>Review Queue</h2>
+    <label>Your ID (actor)</label>
+    <input type="text" id="actor" placeholder="e.g. GC Jane Doe" />
+    <div id="queue" style="margin-top: 1rem"></div>
+  </aside>
+  <main>
+    <div class="warn">
+      <strong>Clinical decision support only.</strong> Evidence changes are drafts for your review.
+      Nothing is sent to patients without explicit approval and send confirmation.
+    </div>
+    <div id="detail"><p>Select a case from the queue.</p></div>
+  </main>
+  <script>
+    let selectedAlert = null;
+
+    async function loadQueue() {
+      const res = await fetch('/api/queue');
+      const items = await res.json();
+      const el = document.getElementById('queue');
+      el.innerHTML = items.map(item => `
+        <div class="item ${selectedAlert === item.alert_id ? 'active' : ''}" data-id="${item.alert_id}">
+          <div><strong>${item.variant_label}</strong> ${item.gene_symbol || ''}</div>
+          <div><span class="badge">${item.stage}</span> <span class="badge">${item.priority}</span></div>
+          <div style="font-size:0.8rem;color:#666">Case ${item.case_id || 'n/a'}</div>
+        </div>`).join('');
+      el.querySelectorAll('.item').forEach(node => {
+        node.onclick = () => { selectedAlert = node.dataset.id; loadQueue(); loadDetail(node.dataset.id); };
+      });
+    }
+
+    async function loadDetail(alertId) {
+      const actor = document.getElementById('actor').value;
+      const url = actor ? `/api/cases/${alertId}?actor=${encodeURIComponent(actor)}` : `/api/cases/${alertId}`;
+      const res = await fetch(url);
+      const d = await res.json();
+      const draft = d.draft;
+      const audit = d.audit_trail || [];
+      document.getElementById('detail').innerHTML = `
+        <h2>Case: ${alertId.slice(0, 8)}…</h2>
+        <p><strong>Stage:</strong> ${d.stage} | <strong>Gene:</strong> ${d.alert.event.gene_symbol || '—'}</p>
+        <h3>Alert summary</h3>
+        <pre style="white-space:pre-wrap;background:#f3f4f6;padding:1rem">${d.alert.clinician_summary}</pre>
+        ${draft ? `
+          <h3>Communication draft</h3>
+          <label>Clinician draft</label>
+          <textarea id="clinician">${draft.edited_clinician_draft || draft.clinician_draft}</textarea>
+          <label>Patient draft</label>
+          <textarea id="patient">${draft.edited_patient_draft || draft.patient_draft}</textarea>
+          <div>
+            <button onclick="approveDraft('${draft.draft_id}')">Approve draft</button>
+            <button onclick="rejectDraft('${draft.draft_id}')">Reject draft</button>
+            <button onclick="sendDraft('${draft.draft_id}')" style="background:#dc2626;color:#fff;border:none">Send to patient (confirm)</button>
+          </div>` : '<p><em>No communication draft yet. Generate via CLI: cgplatform communicate draft</em></p>'}
+        <h3>Actions</h3>
+        <button onclick="approveAlert('${alertId}')">Approve alert</button>
+        <button onclick="rejectAlert('${alertId}')">Reject alert</button>
+        <h3>Audit trail</h3>
+        <div class="audit">${audit.map(e => `<div>${e.created_at} — ${e.action} ${e.actor ? 'by '+e.actor : ''}</div>`).join('') || 'No events yet'}</div>
+        <h3>Record outcome</h3>
+        <label>Patient recontacted?</label>
+        <select id="recontacted"><option value="true">Yes</option><option value="false">No</option></select>
+        <label>Notes</label>
+        <textarea id="outcome-notes"></textarea>
+        <button onclick="saveOutcome('${d.alert.event.case_id}', '${alertId}')">Save outcome</button>`;
+    }
+
+    function actor() {
+      const a = document.getElementById('actor').value.trim();
+      if (!a) { alert('Enter your ID in the sidebar first.'); throw new Error('no actor'); }
+      return a;
+    }
+
+    async function approveAlert(id) {
+      await fetch(`/api/alerts/${id}/approve`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor()})});
+      loadDetail(id);
+    }
+    async function rejectAlert(id) {
+      await fetch(`/api/alerts/${id}/reject`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), reason: 'Rejected in UI'})});
+      loadQueue(); loadDetail(id);
+    }
+    async function approveDraft(id) {
+      await fetch(`/api/drafts/${id}/approve`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+        actor: actor(), clinician_text: document.getElementById('clinician').value, patient_text: document.getElementById('patient').value
+      })});
+      loadDetail(selectedAlert);
+    }
+    async function rejectDraft(id) {
+      await fetch(`/api/drafts/${id}/reject`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), reason: 'Rejected in UI'})});
+      loadDetail(selectedAlert);
+    }
+    async function sendDraft(id) {
+      if (!confirm('Confirm send to patient? This is logged and requires prior draft approval.')) return;
+      const res = await fetch(`/api/drafts/${id}/send`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), confirm: true})});
+      const data = await res.json();
+      if (!res.ok) { alert(data.detail || 'Send failed'); return; }
+      alert('Send logged: ' + data.send_id);
+      loadDetail(selectedAlert);
+    }
+    async function saveOutcome(caseId, alertId) {
+      await fetch('/api/outcomes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+        case_id: caseId, alert_id: alertId, patient_recontacted: document.getElementById('recontacted').value === 'true',
+        recorded_by: actor(), notes: document.getElementById('outcome-notes').value
+      })});
+      loadDetail(alertId);
+    }
+
+    loadQueue();
+  </script>
+</body>
+</html>
