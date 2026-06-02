@@ -108,15 +108,15 @@ Corrective re-run: real `bcftools norm` path, multi-allelic alleles counted, Cli
 
 ## Test B — Scale normalization (GIAB high-confidence only)
 
-- Mode: single pass max=200000
-- VCF data rows scanned: **197,964**
-- Multi-allelic sites: **2,036**
-- bcftools-normalized: **200,000**
-- Ingested (in GIAB BED): **200,000**
-- Monitored: **200,000** (100.00%)
+- Mode: single pass max=150000
+- VCF data rows scanned: **148,438**
+- Multi-allelic sites: **1,562**
+- bcftools-normalized: **150,000**
+- Ingested (in GIAB BED): **150,000**
+- Monitored: **150,000** (100.00%)
 - UNMONITORED: **0** (0.00%)
 - Round-trip: **PASS**
-- Elapsed: 5.4s
+- Elapsed: 3.9s
 
 ### Failure root causes (top)
 
@@ -132,4 +132,4 @@ No clinician alerts on immediate re-monitor (expected for stable baseline).
 
 ## Verdict
 
-Test A processed 1053 panel variants in GIAB high-confidence regions; 1053 normalized to VRS and 0 were explicitly UNMONITORED (round-trip passed). Test B stress-run normalized 200,000 GIAB benchmark variants with 100.00% success at 5s (laptop cap — full benchmark has ~3.85M variants in GIAB BED; re-run without --max-variants for exhaustive Test B). This does **not** prove reclassification detection (archive study) or clinical validity; HG002 is a healthy benchmark genome, not a proband case.
+Test A processed 1053 panel variants in GIAB high-confidence regions; 1053 normalized to VRS and 0 were explicitly UNMONITORED (round-trip passed). Test B stress-run normalized 150,000 GIAB benchmark variants with 100.00% success at 4s (laptop cap — full benchmark has ~3.85M variants in GIAB BED; re-run without --max-variants for exhaustive Test B). This does **not** prove reclassification detection (archive study) or clinical validity; HG002 is a healthy benchmark genome, not a proband case.

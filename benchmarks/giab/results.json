@@ -234,19 +234,19 @@
     }
   },
   "test_b": {
-    "mode": "single pass max=200000",
-    "vcf_data_lines": 197964,
-    "multi_allelic_sites": 2036,
-    "alleles_from_multi": 4072,
+    "mode": "single pass max=150000",
+    "vcf_data_lines": 148438,
+    "multi_allelic_sites": 1562,
+    "alleles_from_multi": 3124,
     "symbolic_alleles": 0,
-    "norm_method_bcftools": 200000,
-    "ingested": 200000,
-    "monitored": 200000,
+    "norm_method_bcftools": 150000,
+    "ingested": 150000,
+    "monitored": 150000,
     "unmonitored": 0,
     "monitored_rate": 100.0,
     "unmonitored_rate": 0.0,
     "round_trip_pass": true,
-    "elapsed_s": 5.376853942871094,
+    "elapsed_s": 3.8517961502075195,
     "failure_causes": []
   },
   "test_c": {
@@ -257,5 +257,5 @@
     "errors": [],
     "alert_summaries": []
   },
-  "verdict": "Test A processed 1053 panel variants in GIAB high-confidence regions; 1053 normalized to VRS and 0 were explicitly UNMONITORED (round-trip passed). Test B stress-run normalized 200,000 GIAB benchmark variants with 100.00% success at 5s (laptop cap \u2014 full benchmark has ~3.85M variants in GIAB BED; re-run without --max-variants for exhaustive Test B). This does **not** prove reclassification detection (archive study) or clinical validity; HG002 is a healthy benchmark genome, not a proband case."
+  "verdict": "Test A processed 1053 panel variants in GIAB high-confidence regions; 1053 normalized to VRS and 0 were explicitly UNMONITORED (round-trip passed). Test B stress-run normalized 150,000 GIAB benchmark variants with 100.00% success at 4s (laptop cap \u2014 full benchmark has ~3.85M variants in GIAB BED; re-run without --max-variants for exhaustive Test B). This does **not** prove reclassification detection (archive study) or clinical validity; HG002 is a healthy benchmark genome, not a proband case."
 }
