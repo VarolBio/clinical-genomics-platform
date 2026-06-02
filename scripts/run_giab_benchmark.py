@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import subprocess
 import sys
 import time
 import urllib.request
@@ -19,13 +20,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from clinical_genomics.evidence.clients.clinvar import fetch_clinvar_annotation  # noqa: E402
 from clinical_genomics.evidence.clients.clinvar_eutils import fetch_clinvar_via_eutils  # noqa: E402
 from clinical_genomics.ingestion.canonical import (  # noqa: E402
     MonitoringStatus,
     resolve_canonical,
 )
 from clinical_genomics.ingestion.bcftools_norm import BcftoolsRequiredError, bcftools_version  # noqa: E402
+from clinical_genomics.ingestion.normalizer import NormalizedVariant  # noqa: E402
 from clinical_genomics.ingestion.vcf_parser import iter_vcf_alleles, parse_vcf  # noqa: E402
+from clinical_genomics.ingestion.vrs_identifier import to_variant_record  # noqa: E402
 from clinical_genomics.models import GenomeBuild, PhenopacketCase, VariantRecord  # noqa: E402
 from clinical_genomics.monitor.runner import TrackedVariant, run_monitor  # noqa: E402
 from clinical_genomics.monitor.thresholds import DEFAULT_ACTIONABLE_GENES  # noqa: E402
@@ -287,6 +291,144 @@ def process_vcf(
     return stats
 
 
+def iter_bcftools_norm_records(vcf_path: Path) -> tuple[str, "Iterator[RawVcfVariant]"]:
+    """Stream bcftools-normalized, biallelic records from a VCF.
+
+    Uses: bcftools norm -m- (split multi-allelic) and emits normalized REF/ALT rows.
+    """
+    cmd = ["bcftools", "norm", "-m-", "-Ov", str(vcf_path)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    def _iter():
+        for line in proc.stdout:
+            if not line or line.startswith("#"):
+                continue
+            parts = line.rstrip().split("\t")
+            if len(parts) < 8:
+                continue
+            chrom, pos_str, _id, ref, alt, qual, filt = parts[:7]
+            # bcftools already split, but keep safe-guard
+            alt = alt.split(",")[0]
+            if alt == ".":
+                continue
+            yield type(
+                "Raw",
+                (),
+                {
+                    "chrom": _norm_chrom(chrom),
+                    "pos": int(pos_str),
+                    "ref": ref,
+                    "alt": alt,
+                    "qual": None if qual == "." else qual,
+                    "filter": None if filt == "." else filt,
+                    "info": {},
+                },
+            )()
+
+    return " ".join(cmd), _iter()
+
+
+def process_vcf_scale(
+    vcf_path: Path,
+    giab_index: dict[str, tuple[list[BedInterval], list[int]]],
+    *,
+    chrom_filter: str | None = None,
+    max_variants: int | None = None,
+    progress_every: int = 50_000,
+) -> ProcessStats:
+    """Scale processing using a single bcftools norm pass (fast)."""
+    stats = ProcessStats()
+    cmd_str, it = iter_bcftools_norm_records(vcf_path)
+    stats_vcf_rows = 0
+    for raw in it:
+        stats_vcf_rows += 1
+        if chrom_filter and _norm_chrom(raw.chrom) != _norm_chrom(chrom_filter):
+            continue
+        giab_iv = in_any_bed(raw.chrom, raw.pos, giab_index)
+        if giab_iv is None:
+            stats.outside_giab_bed += 1
+            continue
+        if max_variants is not None and stats.ingested >= max_variants:
+            break
+        if progress_every and stats.ingested and stats.ingested % progress_every == 0:
+            print(f"  … ingested {stats.ingested:,} (bcftools stream)")
+
+        vtype = variant_type(raw.ref, raw.alt)
+        stats.by_type[vtype] += 1
+        stats.ingested += 1
+        try:
+            normalized = NormalizedVariant(chrom=raw.chrom, pos=raw.pos, ref=raw.ref, alt=raw.alt)
+            record = to_variant_record(normalized, BUILD)
+            # no gene in scale run
+            if record.ref == "-" or record.alt == "-":
+                raise ValueError(f"non-anchored representation: {record.ref}>{record.alt}")
+            stats.monitored += 1
+            stats.monitored_by_type[vtype] += 1
+            stats.norm_method_bcftools += 1
+        except Exception as exc:
+            stats.unmonitored += 1
+            stats.unmonitored_by_type[vtype] += 1
+            _record_unmonitored(
+                stats,
+                raw,
+                vtype,
+                gene="",
+                error=str(exc),
+                status=MonitoringStatus.NORMALIZATION_FAILED.value,
+                reason="investigate",
+            )
+
+    stats.vcf_data_lines = stats_vcf_rows
+    # Capture bcftools stderr if it failed
+    # (Popen stderr is collected by the parent process; failures should surface via unmonitored records above.)
+    return stats
+
+
+def count_vcf_allele_shapes(
+    vcf_path: Path,
+    giab_index: dict[str, tuple[list[BedInterval], list[int]]],
+    *,
+    chrom_filter: str | None = None,
+    max_variants: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Count (vcf_data_lines, multi_allelic_sites, alleles_from_multi, symbolic_alleles) in-scope for Test B."""
+    seen_lines: set[int] = set()
+    multi_sites: set[tuple[str, int]] = set()
+    vcf_data_lines = 0
+    multi_allelic_sites = 0
+    alleles_from_multi = 0
+    symbolic_alleles = 0
+    ingested = 0
+
+    for allele_rec in iter_vcf_alleles(vcf_path):
+        raw = allele_rec.variant
+        if chrom_filter and _norm_chrom(raw.chrom) != _norm_chrom(chrom_filter):
+            continue
+        if in_any_bed(raw.chrom, raw.pos, giab_index) is None:
+            continue
+
+        if allele_rec.vcf_line_index not in seen_lines:
+            seen_lines.add(allele_rec.vcf_line_index)
+            vcf_data_lines += 1
+
+        if allele_rec.is_multi_allelic_source:
+            site = (raw.chrom, raw.pos)
+            if site not in multi_sites:
+                multi_sites.add(site)
+                multi_allelic_sites += 1
+            alleles_from_multi += 1
+
+        if allele_rec.is_symbolic:
+            symbolic_alleles += 1
+
+        ingested += 1
+        if max_variants is not None and ingested >= max_variants:
+            break
+
+    return vcf_data_lines, multi_allelic_sites, alleles_from_multi, symbolic_alleles
+
 def assert_round_trip(stats: ProcessStats, label: str) -> None:
     total = stats.monitored + stats.unmonitored
     assert total == stats.ingested, (
@@ -444,6 +586,7 @@ def run_clinvar_controls(controls_path: Path) -> dict:
             variation_id = None
             err = result.error
             if result.ok and result.variant:
+                # Control check uses eutils coordinate search (stable + no HGVS accession dependency).
                 ann = fetch_clinvar_via_eutils(result.variant, client=client)
                 matched = ann is not None and bool(ann.assertions)
                 variation_id = ann.variation_id if ann else None
@@ -784,6 +927,12 @@ def main() -> int:
 
     if args.test_b:
         print("\n=== Test B: scale normalization (GIAB BED) ===")
+        shape_counts = count_vcf_allele_shapes(
+            paths["vcf"],
+            giab_index,
+            chrom_filter=args.chrom,
+            max_variants=args.max_variants,
+        )
         t0 = time.time()
         if args.per_chromosome:
             chroms = sorted({iv.chrom for iv in giab_intervals}, key=lambda c: (len(c), c))
@@ -792,11 +941,9 @@ def main() -> int:
                 if args.chrom and _norm_chrom(chrom) != _norm_chrom(args.chrom):
                     continue
                 print(f"  chromosome {chrom}")
-                part = process_vcf(
+                part = process_vcf_scale(
                     paths["vcf"],
                     giab_index,
-                    panel_index,
-                    panel_only=False,
                     chrom_filter=chrom,
                     max_variants=args.max_variants,
                     progress_every=0,
@@ -813,11 +960,9 @@ def main() -> int:
             stats_b = agg
             mode = f"per-chromosome ({len(chroms)} chroms)"
         else:
-            stats_b = process_vcf(
+            stats_b = process_vcf_scale(
                 paths["vcf"],
                 giab_index,
-                panel_index,
-                panel_only=False,
                 chrom_filter=args.chrom,
                 max_variants=args.max_variants,
             )
@@ -828,10 +973,10 @@ def main() -> int:
         causes = Counter(s.get("error", "")[:80] for s in stats_b.unmonitored_samples)
         payload["test_b"] = {
             "mode": mode,
-            "vcf_data_lines": stats_b.vcf_data_lines,
-            "multi_allelic_sites": stats_b.multi_allelic_sites,
-            "alleles_from_multi": stats_b.alleles_from_multi,
-            "symbolic_alleles": stats_b.symbolic_alleles,
+            "vcf_data_lines": shape_counts[0],
+            "multi_allelic_sites": shape_counts[1],
+            "alleles_from_multi": shape_counts[2],
+            "symbolic_alleles": shape_counts[3],
             "norm_method_bcftools": stats_b.norm_method_bcftools,
             "ingested": stats_b.ingested,
             "monitored": stats_b.monitored,

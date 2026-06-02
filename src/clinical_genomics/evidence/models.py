@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from clinical_genomics.evidence.provenance import EvidenceProvenance
 from clinical_genomics.models import AcmgClassification, GenomeBuild
 
 
@@ -137,4 +138,8 @@ class VariantEvidenceBundle(BaseModel):
     errors: list[str] = Field(
         default_factory=list,
         description="Non-fatal fetch/parse failures (partial evidence still returned).",
+    )
+    provenance: EvidenceProvenance | None = Field(
+        default=None,
+        description="How this bundle was assembled (live API vs replay vs synthetic).",
     )
