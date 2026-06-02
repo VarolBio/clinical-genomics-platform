@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
-from clinical_genomics.config import settings
+from clinical_genomics.config import settings, _normalize_sqlite_url
 from clinical_genomics.communication.models import CommunicationDraft, DraftEvaluation, DraftStatus
 from clinical_genomics.evidence.models import VariantEvidenceBundle
 from clinical_genomics.models import GenomeBuild, PhenopacketCase, VariantRecord
@@ -41,6 +41,9 @@ class VariantRow(Base):
     alt: Mapped[str] = mapped_column(String(512))
     genome_build: Mapped[str] = mapped_column(String(16))
     source_vcf: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    gene_symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    monitoring_status: Mapped[str] = mapped_column(String(32), default="monitored")
+    normalization_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     case: Mapped[CaseRow] = relationship(back_populates="variants")
 
@@ -178,15 +181,40 @@ class TrackedVariantRow:
     case_id: str | None
     subject_id: str | None
     gene_symbol: str | None = None
+    monitoring_status: str = "monitored"
+    normalization_error: str | None = None
 
 
 def get_engine(database_url: str | None = None):
-    return create_engine(database_url or settings.database_url, future=True)
+    url = _normalize_sqlite_url(database_url or settings.database_url)
+    return create_engine(url, future=True)
 
 
 def init_db(database_url: str | None = None) -> None:
     engine = get_engine(database_url)
     Base.metadata.create_all(engine)
+    _migrate_schema(engine)
+
+
+def _migrate_schema(engine) -> None:
+    """Lightweight SQLite migrations for dev databases created before schema updates."""
+    if "sqlite" not in str(engine.url):
+        return
+    insp = inspect(engine)
+    if not insp.has_table("variants"):
+        return
+    columns = {col["name"] for col in insp.get_columns("variants")}
+    if "gene_symbol" not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE variants ADD COLUMN gene_symbol VARCHAR(32)"))
+    if "monitoring_status" not in columns:
+        with engine.begin() as conn:
+            conn.execute(
+                text("ALTER TABLE variants ADD COLUMN monitoring_status VARCHAR(32) DEFAULT 'monitored'")
+            )
+    if "normalization_error" not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE variants ADD COLUMN normalization_error TEXT"))
 
 
 def get_session(database_url: str | None = None):
@@ -236,6 +264,9 @@ def _variant_to_row(case_id: str, variant: VariantRecord) -> VariantRow:
         if isinstance(variant.genome_build, GenomeBuild)
         else str(variant.genome_build),
         source_vcf=variant.source_vcf,
+        gene_symbol=variant.gene_symbol,
+        monitoring_status=variant.monitoring_status,
+        normalization_error=variant.normalization_error,
     )
 
 
@@ -269,6 +300,26 @@ def save_evidence_snapshot(
     except Exception:
         session.rollback()
         raise
+    finally:
+        session.close()
+
+
+def get_baseline_evidence(
+    vrs_id: str,
+    database_url: str | None = None,
+) -> VariantEvidenceBundle | None:
+    """Load the earliest evidence snapshot (sign-out baseline) for a variant."""
+    session = get_session(database_url)
+    try:
+        row = (
+            session.query(EvidenceSnapshotRow)
+            .filter(EvidenceSnapshotRow.vrs_id == vrs_id)
+            .order_by(EvidenceSnapshotRow.created_at.asc())
+            .first()
+        )
+        if row is None:
+            return None
+        return VariantEvidenceBundle.model_validate_json(row.evidence_json)
     finally:
         session.close()
 
@@ -307,8 +358,8 @@ def list_tracked_variants(database_url: str | None = None) -> list[TrackedVarian
                 .order_by(EvidenceSnapshotRow.created_at.desc())
                 .first()
             )
-            gene = None
-            if evidence_row:
+            gene = row.gene_symbol
+            if not gene and evidence_row:
                 bundle = VariantEvidenceBundle.model_validate_json(evidence_row.evidence_json)
                 if bundle.vep and bundle.vep.transcripts:
                     for tx in bundle.vep.transcripts:
@@ -326,6 +377,8 @@ def list_tracked_variants(database_url: str | None = None) -> list[TrackedVarian
                     case_id=row.case_id,
                     subject_id=case.subject_id if case else None,
                     gene_symbol=gene,
+                    monitoring_status=row.monitoring_status or "monitored",
+                    normalization_error=row.normalization_error,
                 )
             )
         return result
@@ -569,5 +622,46 @@ def list_evaluations(
             query = query.filter(CommunicationEvalRow.draft_id == draft_id)
         rows = query.order_by(CommunicationEvalRow.created_at.desc()).all()
         return [DraftEvaluation.model_validate_json(r.eval_json) for r in rows]
+    finally:
+        session.close()
+
+
+def reset_variant_registry(database_url: str | None = None) -> dict[str, int]:
+    """Remove all cases, variants, and evidence snapshots (keeps monitor run history)."""
+    session = get_session(database_url)
+    counts: dict[str, int] = {}
+    try:
+        counts["evidence_snapshots"] = session.query(EvidenceSnapshotRow).delete(synchronize_session=False)
+        counts["variants"] = session.query(VariantRow).delete(synchronize_session=False)
+        counts["cases"] = session.query(CaseRow).delete(synchronize_session=False)
+        session.commit()
+        return counts
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def clear_review_queue(database_url: str | None = None) -> dict[str, int]:
+    """Remove all alerts, drafts, sends, outcomes, and audit rows (keeps variant registry)."""
+    session = get_session(database_url)
+    counts: dict[str, int] = {}
+    try:
+        for label, model in (
+            ("patient_sends", PatientSendRow),
+            ("structured_outcomes", StructuredOutcomeRow),
+            ("communication_evals", CommunicationEvalRow),
+            ("communication_drafts", CommunicationDraftRow),
+            ("workflow_audit", WorkflowAuditRow),
+            ("alert_audit", AlertAuditRow),
+            ("reclassification_alerts", ReclassificationAlertRow),
+        ):
+            counts[label] = session.query(model).delete(synchronize_session=False)
+        session.commit()
+        return counts
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from clinical_genomics.evidence.models import ClinVarAnnotation, ClinVarAssertion, VariantEvidenceBundle
+from clinical_genomics.evidence.provenance import historical_replay_provenance, synthetic_provenance
 from clinical_genomics.monitor.classification import normalize_clinsig
 from clinical_genomics.monitor.models import ReplayResult, ReclassificationEvent
 from clinical_genomics.monitor.runner import TrackedVariant, check_variant
@@ -80,9 +81,10 @@ def make_bundle_with_clinvar(
     significance: str,
     *,
     rcv: str = "RCV000000001",
+    provenance_note: str | None = None,
 ) -> VariantEvidenceBundle:
     """Helper to build a snapshot with a specific ClinVar classification."""
-    return template.model_copy(
+    bundle = template.model_copy(
         update={
             "clinvar": ClinVarAnnotation(
                 assertions=[
@@ -95,6 +97,11 @@ def make_bundle_with_clinvar(
             )
         }
     )
+    if provenance_note:
+        bundle.provenance = historical_replay_provenance(note=provenance_note)
+    else:
+        bundle.provenance = synthetic_provenance(note="Synthetic ClinVar assertion for unit tests / replay")
+    return bundle
 
 
 def builtin_replay_cases() -> list[ReplayCase]:

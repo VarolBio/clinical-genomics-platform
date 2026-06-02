@@ -12,6 +12,7 @@ from clinical_genomics.workflow.models import StructuredOutcome
 from clinical_genomics.workflow.service import (
     WorkflowError,
     approve_alert,
+    clear_review_queue,
     edit_and_approve_draft,
     get_case_detail,
     get_review_queue,
@@ -38,6 +39,20 @@ def queue_cmd(database_url: str | None) -> None:
             f"  [{item.stage.value}] {item.alert_id[:8]}… {item.variant_label} "
             f"{item.gene_symbol or ''} — {item.priority}"
         )
+
+
+@workflow_group.command("clear")
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt")
+@click.option("--database-url", envvar="DATABASE_URL")
+def clear_cmd(yes: bool, database_url: str | None) -> None:
+    """Clear all review-queue cases (alerts, drafts, audit). Keeps variant registry."""
+    init_db(database_url)
+    if not yes and not click.confirm("Clear all review cases? This cannot be undone."):
+        raise click.Abort()
+    counts = clear_review_queue(database_url)
+    total = sum(counts.values())
+    click.echo(f"Cleared {total} row(s): {counts}")
+    click.echo("Re-seed demo alerts: cgplatform monitor validate --seed-registry")
 
 
 @workflow_group.command("show")

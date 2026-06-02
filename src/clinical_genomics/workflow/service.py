@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 
+from clinical_genomics.communication.generator import generate_communication_draft
 from clinical_genomics.communication.models import CommunicationDraft, DraftStatus
 from clinical_genomics.evidence.models import VariantEvidenceBundle
 from clinical_genomics.monitor.models import AlertStatus, ClinicianAlert
@@ -149,6 +150,12 @@ def approve_alert(alert_id: str, actor: str, database_url: str | None = None) ->
     result = registry.update_alert_status(alert_id, AlertStatus.APPROVED, actor=actor, database_url=database_url)
     if result is None:
         raise WorkflowError(f"Alert not found: {alert_id}")
+    session = registry.get_session(database_url)
+    try:
+        log_audit(session, "alert_approved", actor=actor, alert_id=alert_id, case_id=result.event.case_id)
+        session.commit()
+    finally:
+        session.close()
     return result
 
 
@@ -189,6 +196,20 @@ def edit_and_approve_draft(
     draft = registry.get_draft_by_id(draft_id, database_url)
     if draft is None:
         raise WorkflowError(f"Draft not found: {draft_id}")
+
+    alert = registry.get_alert_by_id(draft.alert_id, database_url)
+    if alert is None:
+        raise WorkflowError(f"Alert not found for draft: {draft_id}")
+    if alert.status != AlertStatus.APPROVED:
+        raise WorkflowError(
+            f"Alert must be approved before draft approval (current: {alert.status.value}). "
+            "Approve the alert first — approving a draft is not the same as approving the alert."
+        )
+    if not draft.guardrail_passed:
+        raise WorkflowError(
+            "Draft failed guardrail checks. Edit and regenerate, or reject. "
+            "Guardrail bypass is not allowed in the review workflow."
+        )
 
     if clinician_text or patient_text:
         session = registry.get_session(database_url)
@@ -270,6 +291,15 @@ def send_to_patient(
         )
 
     alert = registry.get_alert_by_id(draft.alert_id, database_url)
+    if alert is None:
+        raise WorkflowError(f"Alert not found for draft: {draft_id}")
+    if alert.status not in {AlertStatus.APPROVED, AlertStatus.SENT}:
+        raise WorkflowError(
+            f"Alert must be approved before patient send (current: {alert.status.value})."
+        )
+    if alert.status == AlertStatus.SENT:
+        raise WorkflowError("Alert already marked sent.")
+
     patient_message = draft.edited_patient_draft or draft.patient_draft
     send = PatientSendRecord(
         send_id=str(uuid.uuid4()),
@@ -407,6 +437,56 @@ def list_audit_trail(
         return events
     finally:
         session.close()
+
+
+def clear_review_queue(database_url: str | None = None) -> dict[str, int]:
+    """Clear all review-queue cases (alerts, drafts, audit). Variant registry is kept."""
+    return registry.clear_review_queue(database_url)
+
+
+def generate_draft_for_alert(
+    alert_id: str,
+    actor: str,
+    database_url: str | None = None,
+) -> CommunicationDraft:
+    """Generate and save a communication draft for an alert (template LLM in dev)."""
+    alert = registry.get_alert_by_id(alert_id, database_url)
+    if alert is None:
+        raise WorkflowError(f"Alert not found: {alert_id}")
+    if alert.status == AlertStatus.REJECTED:
+        raise WorkflowError("Cannot draft a rejected alert")
+    existing = _latest_draft_for_alert(alert_id, database_url)
+    if existing is not None and existing.status != DraftStatus.REJECTED:
+        raise WorkflowError("A draft already exists for this alert")
+
+    baseline, current = _evidence_pair(alert.event.vrs_id, database_url)
+    draft = generate_communication_draft(
+        alert,
+        baseline=baseline,
+        current=current,
+        provider="template",
+    )
+    registry.save_communication_draft(draft, database_url)
+
+    session = registry.get_session(database_url)
+    try:
+        log_audit(
+            session,
+            "communication_draft_generated",
+            actor=actor,
+            alert_id=alert_id,
+            draft_id=draft.draft_id,
+            case_id=alert.event.case_id,
+            detail={"provider": draft.llm_provider, "guardrail_passed": draft.guardrail_passed},
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+    return draft
 
 
 def _resolve_stage(alert_status: str, draft_status: str | None) -> WorkflowStage:

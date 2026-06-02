@@ -41,6 +41,8 @@ class VariantRecord(BaseModel):
     hgvs_p: str | None = None
     left_normalized: bool = True
     source_vcf: str | None = None
+    monitoring_status: str = "monitored"
+    normalization_error: str | None = None
     raw_record: dict[str, Any] = Field(default_factory=dict)
 
 

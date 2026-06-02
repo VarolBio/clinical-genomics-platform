@@ -22,7 +22,9 @@ from clinical_genomics.workflow.models import StructuredOutcome
 from clinical_genomics.workflow.service import (
     WorkflowError,
     approve_alert,
+    clear_review_queue,
     edit_and_approve_draft,
+    generate_draft_for_alert,
     get_case_detail,
     get_review_queue,
     list_audit_trail,
@@ -38,7 +40,7 @@ def db_url(tmp_path):
     return url
 
 
-def _seed_alert_and_draft(db_url: str) -> tuple[str, str]:
+def _seed_alert_only(db_url: str) -> str:
     event = ReclassificationEvent(
         vrs_id="ga4gh:VA.wf",
         case_id="case-wf-1",
@@ -61,6 +63,12 @@ def _seed_alert_and_draft(db_url: str) -> tuple[str, str]:
     )
     alert = build_clinician_alert(event, AlertPriority.HIGH, "Actionable gene BRCA1")
     save_alert(alert, database_url=db_url)
+    return alert.alert_id
+
+
+def _seed_alert_and_draft(db_url: str) -> tuple[str, str]:
+    alert_id = _seed_alert_only(db_url)
+    alert = get_case_detail(alert_id, database_url=db_url).alert  # type: ignore[union-attr]
 
     template = VariantEvidenceBundle(
         vrs_id="ga4gh:VA.wf",
@@ -125,3 +133,21 @@ def test_send_blocked_without_approval(db_url):
     alert_id, draft_id = _seed_alert_and_draft(db_url)
     with pytest.raises(WorkflowError, match="approved"):
         send_to_patient(draft_id, "GC Test", confirm=True, database_url=db_url)
+
+
+def test_clear_review_queue(db_url):
+    _seed_alert_and_draft(db_url)
+    assert len(get_review_queue(db_url)) == 1
+    counts = clear_review_queue(db_url)
+    assert counts["reclassification_alerts"] == 1
+    assert len(get_review_queue(db_url)) == 0
+
+
+def test_generate_draft_for_alert(db_url):
+    alert_id = _seed_alert_only(db_url)
+    draft = generate_draft_for_alert(alert_id, "GC Test", database_url=db_url)
+    assert draft.alert_id == alert_id
+    detail = get_case_detail(alert_id, database_url=db_url)
+    assert detail is not None
+    assert detail.draft is not None
+    assert detail.draft.draft_id == draft.draft_id

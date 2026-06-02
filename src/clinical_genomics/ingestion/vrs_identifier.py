@@ -10,6 +10,30 @@ from clinical_genomics.ingestion.refget_accessions import get_refget_accession
 from clinical_genomics.models import GenomeBuild, VariantRecord
 
 
+def _allele_state(
+    ref: str,
+    alt: str,
+    ref_span: int,
+) -> models.LiteralSequenceExpression | models.ReferenceLengthExpression:
+    """Build VRS state for SNV, insertion, or deletion."""
+    if not alt:
+        return models.ReferenceLengthExpression(length=ref_span, repeatSubunitLength=1)
+
+    if len(alt) < len(ref):
+        if ref.startswith(alt):
+            deleted = len(ref) - len(alt)
+            return models.ReferenceLengthExpression(length=deleted, repeatSubunitLength=1)
+        if ref.endswith(alt):
+            deleted = len(ref) - len(alt)
+            return models.ReferenceLengthExpression(length=deleted, repeatSubunitLength=1)
+
+    if len(alt) > len(ref) and ref and alt.startswith(ref):
+        inserted = alt[len(ref) :]
+        return models.LiteralSequenceExpression(sequence=inserted)
+
+    return models.LiteralSequenceExpression(sequence=alt)
+
+
 def _build_allele(variant: NormalizedVariant, genome_build: GenomeBuild) -> models.Allele:
     ref, alt = normalize_sequence_allele(variant.ref, variant.alt)
     refget = get_refget_accession(variant.chrom, genome_build)
@@ -24,13 +48,7 @@ def _build_allele(variant: NormalizedVariant, genome_build: GenomeBuild) -> mode
         end=end,
     )
 
-    if alt:
-        state: models.LiteralSequenceExpression | models.ReferenceLengthExpression = (
-            models.LiteralSequenceExpression(sequence=alt)
-        )
-    else:
-        state = models.ReferenceLengthExpression(length=ref_span)
-
+    state = _allele_state(ref, alt, ref_span)
     return models.Allele(location=location, state=state)
 
 

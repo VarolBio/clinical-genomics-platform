@@ -11,7 +11,9 @@ from clinical_genomics.evidence.clients import (
     fetch_gnomad_frequency,
     fetch_vep_annotation,
 )
+from clinical_genomics.evidence.clients.clinvar_eutils import fetch_clinvar_via_eutils
 from clinical_genomics.evidence.models import VariantEvidenceBundle
+from clinical_genomics.evidence.provenance import live_provenance
 from clinical_genomics.models import VariantRecord
 
 
@@ -35,6 +37,9 @@ def annotate_variant(
         gene = variant.gene_symbol
         bundle.gene_diseases = fetch_gene_diseases(gene)
         bundle.acmg = evaluate_acmg(bundle)
+        from clinical_genomics.evidence.provenance import synthetic_provenance
+
+        bundle.provenance = synthetic_provenance(note="skip_remote: no external API calls")
         return bundle
 
     owns_client = client is None
@@ -62,11 +67,23 @@ def annotate_variant(
 
         try:
             bundle.clinvar = fetch_clinvar_annotation(variant, vep=bundle.vep, client=http)
+            if bundle.clinvar is None or not bundle.clinvar.assertions:
+                eutils = fetch_clinvar_via_eutils(variant, client=http)
+                if eutils is not None:
+                    bundle.clinvar = eutils
         except Exception as exc:  # noqa: BLE001
             bundle.errors.append(f"ClinVar: {exc}")
 
         bundle.gene_diseases = fetch_gene_diseases(variant.gene_symbol)
         bundle.acmg = evaluate_acmg(bundle)
+        bundle.provenance = live_provenance(
+            sources=["Ensembl VEP REST", "gnomAD REST", "NCBI ClinVar (Variation API + E-utilities)"],
+            source_urls={
+                "vep": "https://rest.ensembl.org/vep/human/region",
+                "gnomad": "https://gnomad.broadinstitute.org/api",
+                "clinvar": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/",
+            },
+        )
         return bundle
     finally:
         if owns_client:

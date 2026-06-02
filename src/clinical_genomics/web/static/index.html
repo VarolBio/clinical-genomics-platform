@@ -14,10 +14,24 @@
     .badge { display: inline-block; font-size: 0.75rem; padding: 0.15rem 0.4rem; border-radius: 4px; background: #e5e7eb; }
     textarea { width: 100%; min-height: 120px; font-family: inherit; }
     button { margin-right: 0.5rem; margin-top: 0.5rem; padding: 0.4rem 0.8rem; cursor: pointer; }
+    button.secondary { background: #fff; border: 1px solid #666; color: #333; }
+    button.primary { background: #2563eb; color: #fff; border: none; }
+    button.danger-outline { background: #fff; border: 1px solid #dc2626; color: #dc2626; }
+    button.clear-queue { width: 100%; margin-top: 1rem; font-size: 0.85rem; }
+    .actions { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #ddd; padding: 1rem 0; margin-top: 1rem; }
+    .status { padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; display: none; }
+    .status.ok { display: block; background: #dcfce7; border: 1px solid #22c55e; }
+    .status.err { display: block; background: #fee2e2; border: 1px solid #ef4444; }
     .warn { background: #fef3c7; border: 1px solid #f59e0b; padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; }
     .audit { font-size: 0.85rem; color: #555; }
     label { display: block; margin-top: 0.75rem; font-weight: 600; }
-    input[type=text] { width: 100%; padding: 0.4rem; }
+    .gate { border: 2px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+    .gate.active { border-color: #2563eb; background: #f8fafc; }
+    .gate.locked { opacity: 0.55; pointer-events: none; }
+    .gate.send-gate { border-color: #dc2626; background: #fef2f2; }
+    .gate.send-gate.active { border-color: #dc2626; background: #fff1f2; }
+    .provenance { font-size: 0.85rem; background: #f3f4f6; padding: 0.75rem; border-radius: 6px; margin: 0.5rem 0; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
   </style>
 </head>
 <body>
@@ -26,6 +40,7 @@
     <label>Your ID (actor)</label>
     <input type="text" id="actor" placeholder="e.g. GC Jane Doe" />
     <div id="queue" style="margin-top: 1rem"></div>
+    <button type="button" id="clear-queue" class="secondary clear-queue">Clear all cases</button>
   </aside>
   <main>
     <div class="warn">
@@ -36,97 +51,236 @@
   </main>
   <script>
     let selectedAlert = null;
+    let pendingStatus = null;
+
+    const STAGE_LABELS = {
+      alert_pending: 'Waiting for alert review',
+      draft_pending: 'Alert approved — review the draft',
+      draft_approved: 'Draft approved — ready to send',
+      sent: 'Sent to patient (logged)',
+      closed: 'Closed',
+    };
+
+    function stageLabel(stage) {
+      return STAGE_LABELS[stage] || stage;
+    }
 
     async function loadQueue() {
-      const res = await fetch('/api/queue');
-      const items = await res.json();
       const el = document.getElementById('queue');
-      el.innerHTML = items.map(item => `
+      try {
+        const res = await fetch('/api/queue');
+        if (!res.ok) throw new Error('API error ' + res.status);
+        const items = await res.json();
+        if (!items.length) {
+          el.innerHTML = '<p style="color:#666">No cases in the queue.<br><br>To add demo cases, run in Terminal:<br><code style="font-size:0.85rem">cgplatform monitor validate --seed-registry</code><br><br>(Not the same as <code>monitor validate</code> alone — that only prints PASS/FAIL and does not fill the queue.)</p>';
+          return;
+        }
+        el.innerHTML = items.map(item => `
         <div class="item ${selectedAlert === item.alert_id ? 'active' : ''}" data-id="${item.alert_id}">
           <div><strong>${item.variant_label}</strong> ${item.gene_symbol || ''}</div>
-          <div><span class="badge">${item.stage}</span> <span class="badge">${item.priority}</span></div>
+          <div><span class="badge">${stageLabel(item.stage)}</span> <span class="badge">${item.priority}</span></div>
           <div style="font-size:0.8rem;color:#666">Case ${item.case_id || 'n/a'}</div>
         </div>`).join('');
       el.querySelectorAll('.item').forEach(node => {
         node.onclick = () => { selectedAlert = node.dataset.id; loadQueue(); loadDetail(node.dataset.id); };
       });
+      } catch (err) {
+        el.innerHTML = '<p style="color:#b91c1c">Could not load queue. Is cgplatform serve running?</p>';
+        console.error(err);
+      }
+    }
+
+    function esc(text) {
+      return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function showStatus(message, isError) {
+      const el = document.getElementById('status');
+      if (!el) return;
+      el.textContent = message;
+      el.className = 'status ' + (isError ? 'err' : 'ok');
+    }
+
+    function provenanceBlock(bundle, label) {
+      if (!bundle) return `<p><em>No ${label} evidence snapshot.</em></p>`;
+      const p = bundle.provenance || {};
+      const mode = p.fetch_mode || 'unknown';
+      const sources = (p.sources || []).join(', ') || '—';
+      const note = p.snapshot_note || p.is_demo_shortcut ? (p.snapshot_note || 'Demo shortcut') : '';
+      const clin = bundle.clinvar && bundle.clinvar.assertions && bundle.clinvar.assertions[0];
+      const sig = clin ? clin.clinical_significance : '—';
+      return `<div class="provenance"><strong>${label}</strong> — <code>${esc(mode)}</code><br>
+        ClinVar: ${esc(sig)} | Sources: ${esc(sources)}${note ? '<br><em>'+esc(note)+'</em>' : ''}</div>`;
+    }
+
+    function gateClass(stage, gate, hasDraft = true) {
+      const order = ['alert_pending','draft_pending','draft_approved','sent','closed'];
+      const idx = order.indexOf(stage);
+      const need = { alert: 0, draft: 1, send: 2 }[gate];
+      if (stage === 'closed' || stage === 'sent') return 'gate locked';
+      if (gate === 'draft' && !hasDraft && (stage === 'alert_pending' || stage === 'draft_pending')) {
+        return 'gate active';
+      }
+      if (idx === need) return 'gate active';
+      if (idx > need) return 'gate locked';
+      return 'gate';
     }
 
     async function loadDetail(alertId) {
-      const actor = document.getElementById('actor').value;
-      const url = actor ? `/api/cases/${alertId}?actor=${encodeURIComponent(actor)}` : `/api/cases/${alertId}`;
+      const actorVal = document.getElementById('actor').value;
+      const url = actorVal ? `/api/cases/${alertId}?actor=${encodeURIComponent(actorVal)}` : `/api/cases/${alertId}`;
       const res = await fetch(url);
+      if (!res.ok) { showStatus('Could not load case details.', true); return; }
       const d = await res.json();
       const draft = d.draft;
       const audit = d.audit_trail || [];
+      const stage = d.stage;
+      const alertOpen = stage === 'alert_pending';
+      const draftOpen = stage === 'draft_pending';
+      const sendOpen = stage === 'draft_approved';
+
       document.getElementById('detail').innerHTML = `
-        <h2>Case: ${alertId.slice(0, 8)}…</h2>
-        <p><strong>Stage:</strong> ${d.stage} | <strong>Gene:</strong> ${d.alert.event.gene_symbol || '—'}</p>
+        <div id="status" class="status"></div>
+        <h2>Case: ${esc(alertId.slice(0, 8))}…</h2>
+        <p><strong>Stage:</strong> ${esc(stageLabel(stage))} | <strong>Gene:</strong> ${esc(d.alert.event.gene_symbol || '—')}</p>
+        <h3>Evidence provenance</h3>
+        ${provenanceBlock(d.baseline_evidence, 'Baseline (sign-out)')}
+        ${provenanceBlock(d.current_evidence, 'Current (monitor fetch)')}
         <h3>Alert summary</h3>
-        <pre style="white-space:pre-wrap;background:#f3f4f6;padding:1rem">${d.alert.clinician_summary}</pre>
+        <pre style="white-space:pre-wrap;background:#f3f4f6;padding:1rem">${esc(d.alert.clinician_summary)}</pre>
+        <div class="${gateClass(stage,'alert', !!draft)}">
+          <strong>Step 1 — Review alert</strong> (does not contact patient)
+          <p style="font-size:0.9rem;color:#555">Confirm this evidence change warrants counselor attention.</p>
+          <button type="button" class="primary" data-action="approve-alert" data-id="${esc(alertId)}" ${alertOpen ? '' : 'disabled'}>Approve alert</button>
+          <button type="button" class="danger-outline" data-action="reject-alert" data-id="${esc(alertId)}" ${alertOpen ? '' : 'disabled'}>Reject alert</button>
+        </div>
         ${draft ? `
-          <h3>Communication draft</h3>
+        <div class="${gateClass(stage,'draft', true)}">
+          <strong>Step 2 — Review &amp; approve draft</strong> (still not sent)
           <label>Clinician draft</label>
-          <textarea id="clinician">${draft.edited_clinician_draft || draft.clinician_draft}</textarea>
+          <textarea id="clinician" ${draftOpen ? '' : 'readonly'}>${esc(draft.edited_clinician_draft || draft.clinician_draft)}</textarea>
           <label>Patient draft</label>
-          <textarea id="patient">${draft.edited_patient_draft || draft.patient_draft}</textarea>
-          <div>
-            <button onclick="approveDraft('${draft.draft_id}')">Approve draft</button>
-            <button onclick="rejectDraft('${draft.draft_id}')">Reject draft</button>
-            <button onclick="sendDraft('${draft.draft_id}')" style="background:#dc2626;color:#fff;border:none">Send to patient (confirm)</button>
-          </div>` : '<p><em>No communication draft yet. Generate via CLI: cgplatform communicate draft</em></p>'}
-        <h3>Actions</h3>
-        <button onclick="approveAlert('${alertId}')">Approve alert</button>
-        <button onclick="rejectAlert('${alertId}')">Reject alert</button>
+          <textarea id="patient" ${draftOpen ? '' : 'readonly'}>${esc(draft.edited_patient_draft || draft.patient_draft)}</textarea>
+          <button type="button" class="primary" data-action="approve-draft" data-id="${esc(draft.draft_id)}" ${draftOpen ? '' : 'disabled'}>Approve draft</button>
+          <button type="button" class="danger-outline" data-action="reject-draft" data-id="${esc(draft.draft_id)}" ${draftOpen ? '' : 'disabled'}>Reject draft</button>
+        </div>
+        <div class="${gateClass(stage,'send', true)} send-gate">
+          <strong>Step 3 — Explicit send (separate action)</strong>
+          <p style="font-size:0.9rem;color:#666">Approve ≠ send. This step is logged only in demo — no real email/portal.</p>
+          <button type="button" data-action="send-draft" data-id="${esc(draft.draft_id)}" style="background:#dc2626;color:#fff;border:none" ${sendOpen ? '' : 'disabled'}>Send to patient (confirm)</button>
+        </div>` : `
+        <div class="${gateClass(stage,'draft', false)}">
+          <strong>Step 2 — Generate communication draft</strong>
+          <p style="font-size:0.9rem;color:#555">Creates clinician and patient letter drafts from the evidence (not sent yet).</p>
+          <button type="button" class="primary" data-action="generate-draft" data-id="${esc(alertId)}">Generate communication draft</button>
+        </div>`}
         <h3>Audit trail</h3>
-        <div class="audit">${audit.map(e => `<div>${e.created_at} — ${e.action} ${e.actor ? 'by '+e.actor : ''}</div>`).join('') || 'No events yet'}</div>
+        <div class="audit">${audit.map(e => `<div>${esc(e.created_at)} — ${esc(e.action)} ${e.actor ? 'by '+esc(e.actor) : ''}</div>`).join('') || 'No events yet'}</div>
         <h3>Record outcome</h3>
         <label>Patient recontacted?</label>
         <select id="recontacted"><option value="true">Yes</option><option value="false">No</option></select>
         <label>Notes</label>
         <textarea id="outcome-notes"></textarea>
-        <button onclick="saveOutcome('${d.alert.event.case_id}', '${alertId}')">Save outcome</button>`;
+        <button type="button" data-action="save-outcome" data-case-id="${esc(d.alert.event.case_id)}" data-id="${esc(alertId)}">Save outcome</button>`;
+
+      if (pendingStatus) {
+        showStatus(pendingStatus.message, pendingStatus.isError);
+        pendingStatus = null;
+      }
+
+      document.getElementById('detail').onclick = async (event) => {
+        const btn = event.target.closest('button[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        const id = btn.dataset.id;
+        try {
+          if (action === 'approve-alert') await approveAlert(id);
+          if (action === 'reject-alert') await rejectAlert(id);
+          if (action === 'generate-draft') await generateDraft(id);
+          if (action === 'approve-draft') await approveDraft(id);
+          if (action === 'reject-draft') await rejectDraft(id);
+          if (action === 'send-draft') await sendDraft(id);
+          if (action === 'save-outcome') await saveOutcome(btn.dataset.caseId, id);
+        } catch (err) {
+          showStatus(err.message || 'Action failed.', true);
+        }
+      };
     }
 
     function actor() {
       const a = document.getElementById('actor').value.trim();
-      if (!a) { alert('Enter your ID in the sidebar first.'); throw new Error('no actor'); }
+      if (!a) { alert('Enter your name in "Your ID" on the left first.'); throw new Error('Enter your ID first.'); }
       return a;
     }
 
+    async function apiPost(url, payload) {
+      const res = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || 'Request failed'));
+      return data;
+    }
+
     async function approveAlert(id) {
-      await fetch(`/api/alerts/${id}/approve`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor()})});
+      await apiPost(`/api/alerts/${id}/approve`, {actor: actor()});
+      pendingStatus = { message: 'Alert approved. Scroll down to review and approve the draft.', isError: false };
       loadDetail(id);
+      loadQueue();
     }
     async function rejectAlert(id) {
-      await fetch(`/api/alerts/${id}/reject`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), reason: 'Rejected in UI'})});
+      await apiPost(`/api/alerts/${id}/reject`, {actor: actor(), reason: 'Rejected in UI'});
+      pendingStatus = { message: 'Alert rejected. Case closed.', isError: false };
       loadQueue(); loadDetail(id);
     }
+    async function generateDraft(id) {
+      await apiPost(`/api/alerts/${id}/generate-draft`, {actor: actor()});
+      pendingStatus = { message: 'Draft generated. Review and approve it below.', isError: false };
+      loadDetail(id);
+      loadQueue();
+    }
     async function approveDraft(id) {
-      await fetch(`/api/drafts/${id}/approve`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+      await apiPost(`/api/drafts/${id}/approve`, {
         actor: actor(), clinician_text: document.getElementById('clinician').value, patient_text: document.getElementById('patient').value
-      })});
+      });
+      pendingStatus = { message: 'Draft approved. You can now click Send to patient (confirm).', isError: false };
       loadDetail(selectedAlert);
+      loadQueue();
     }
     async function rejectDraft(id) {
-      await fetch(`/api/drafts/${id}/reject`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), reason: 'Rejected in UI'})});
+      await apiPost(`/api/drafts/${id}/reject`, {actor: actor(), reason: 'Rejected in UI'});
+      pendingStatus = { message: 'Draft rejected.', isError: false };
       loadDetail(selectedAlert);
     }
     async function sendDraft(id) {
-      if (!confirm('Confirm send to patient? This is logged and requires prior draft approval.')) return;
-      const res = await fetch(`/api/drafts/${id}/send`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actor: actor(), confirm: true})});
-      const data = await res.json();
-      if (!res.ok) { alert(data.detail || 'Send failed'); return; }
-      alert('Send logged: ' + data.send_id);
+      if (!confirm('FINAL STEP: Confirm send to patient?\n\nThis is separate from approve. Delivery is logged only in this demo.')) return;
+      const data = await apiPost(`/api/drafts/${id}/send`, {actor: actor(), confirm: true});
+      pendingStatus = { message: 'Send logged: ' + data.send_id, isError: false };
       loadDetail(selectedAlert);
+      loadQueue();
     }
     async function saveOutcome(caseId, alertId) {
-      await fetch('/api/outcomes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+      await apiPost('/api/outcomes', {
         case_id: caseId, alert_id: alertId, patient_recontacted: document.getElementById('recontacted').value === 'true',
         recorded_by: actor(), notes: document.getElementById('outcome-notes').value
-      })});
+      });
+      pendingStatus = { message: 'Outcome saved.', isError: false };
       loadDetail(alertId);
     }
+
+    document.getElementById('clear-queue').onclick = async () => {
+      if (!confirm('Clear all review cases? Alerts, drafts, and audit history will be removed.')) return;
+      try {
+        const data = await apiPost('/api/queue/clear', {});
+        selectedAlert = null;
+        document.getElementById('detail').innerHTML = '<p>Queue cleared (' + data.total + ' rows). Re-seed: cgplatform monitor validate --seed-registry</p>';
+        loadQueue();
+      } catch (err) {
+        alert(err.message || 'Clear failed');
+      }
+    };
 
     loadQueue();
   </script>

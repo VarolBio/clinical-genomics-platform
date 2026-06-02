@@ -7,8 +7,11 @@ from pathlib import Path
 
 import click
 
+from clinical_genomics.config import settings
 from clinical_genomics.monitor.models import AlertStatus
 from clinical_genomics.monitor.replay import run_builtin_replay
+from clinical_genomics.monitor.archive_study import run_archive_study, write_study_artifacts
+from clinical_genomics.monitor.retrospective import run_retrospective_validation, seed_registry_and_monitor
 from clinical_genomics.monitor.runner import run_monitor
 from clinical_genomics.registry.db import init_db, list_pending_alerts, update_alert_status
 
@@ -94,3 +97,125 @@ def replay_cmd(output: Path | None) -> None:
 
     if output:
         output.write_text(result.model_dump_json(indent=2))
+
+
+@monitor_group.command("archive-study")
+@click.option(
+    "--truth-set",
+    type=click.Path(exists=True, path_type=Path),
+    help="Archive truth set JSON (default: retrospective_validation/archive_truth_set.json)",
+)
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=Path),
+    help="Write report.md and results.json (default: retrospective_validation/)",
+)
+@click.option("--fail-on-miss", is_flag=True, help="Exit non-zero if any case fails expectation")
+def archive_study_cmd(truth_set: Path | None, output_dir: Path | None, fail_on_miss: bool) -> None:
+    """Run ClinVar archive retrospective study (offline replay, no live API).
+
+    Produces sensitivity/specificity on the truth set with per-gene and per-variant-type breakdown.
+    """
+    report = run_archive_study(truth_path=truth_set)
+    report_path = write_study_artifacts(report, output_dir=output_dir)
+
+    cm = report.confusion_matrix()
+    click.echo("ClinVar archive retrospective study")
+    click.echo(f"  Evaluated:     {len(report.evaluated)} / {len(report.results)} cases")
+    click.echo(f"  Unmonitored:   {report.unmonitored_count}")
+    click.echo(f"  Sensitivity:   {report.sensitivity:.1%}")
+    click.echo(f"  Specificity:   {report.specificity:.1%}")
+    click.echo(f"  TP={cm['true_positives']} FN={cm['false_negatives']} "
+               f"FP={cm['false_positives']} TN={cm['true_negatives']}")
+
+    misses = report.misses()
+    if misses:
+        click.echo(f"\n  Misses ({len(misses)}):")
+        for m in misses[:15]:
+            click.echo(f"    {m.case_id}: expected={m.expected_alert} alerted={m.alerted} — {m.root_cause}")
+        if len(misses) > 15:
+            click.echo(f"    … and {len(misses) - 15} more (see report)")
+
+    click.echo(f"\n  Wrote {report_path}")
+    click.echo(f"  Wrote {(output_dir or report_path.parent) / 'results.json'}")
+
+    if fail_on_miss and misses:
+        raise SystemExit(1)
+
+
+@monitor_group.command("validate")
+@click.option(
+    "--cases-file",
+    type=click.Path(exists=True, path_type=Path),
+    help="Documented reclassification cases JSON (default: data/clinvar_reclassifications.json)",
+)
+@click.option("--offline", is_flag=True, help="Use documented current sigs only (no live API calls)")
+@click.option(
+    "--seed-registry",
+    is_flag=True,
+    help="Persist variants + historical baselines and run live monitor (replaces seeded demo alerts)",
+)
+@click.option("--database-url", envvar="DATABASE_URL")
+@click.option("--output", "-o", type=click.Path(path_type=Path))
+def validate_cmd(
+    cases_file: Path | None,
+    offline: bool,
+    seed_registry: bool,
+    database_url: str | None,
+    output: Path | None,
+) -> None:
+    """Validate reclassification detection against documented ClinVar transitions.
+
+    Pass criteria: all cases match expected_alert; 0 false negatives; 0 false positives.
+    """
+    if seed_registry:
+        resolved_db = database_url or settings.database_url
+        init_db(resolved_db)
+        report = seed_registry_and_monitor(cases_path=cases_file, database_url=resolved_db)
+    else:
+        report = run_retrospective_validation(cases_path=cases_file, live=not offline)
+
+    click.echo("Retrospective validation")
+    click.echo(f"  PASS: {'YES' if report.passed else 'NO'}")
+    click.echo(f"  Sensitivity: {report.sensitivity:.0%}")
+    click.echo(f"  Specificity: {report.specificity:.0%}")
+    click.echo(f"  True positives:  {report.replay.true_positives}")
+    click.echo(f"  False negatives: {report.replay.false_negatives}")
+    click.echo(f"  False positives: {report.replay.false_positives}")
+
+    for row in report.results:
+        status = "PASS" if row.passed else "FAIL"
+        click.echo(
+            f"\n  [{status}] {row.name}\n"
+            f"       baseline: {row.baseline_clinsig} → current: {row.current_clinsig or '?'} ({row.current_fetch})\n"
+            f"       alerted={row.alerted} expected={row.expected_alert}  VRS={row.vrs_id[:24]}…"
+        )
+        if row.note:
+            click.echo(f"       ! {row.note}")
+
+    if not report.passed:
+        raise SystemExit(1)
+
+    if seed_registry:
+        from clinical_genomics.workflow.service import get_review_queue
+
+        queue = get_review_queue(resolved_db)
+        click.echo(f"\nReview queue: {len(queue)} case(s) in the database.")
+        if queue:
+            click.echo("Open the UI: cgplatform serve  →  http://127.0.0.1:8080/")
+        else:
+            click.echo(
+                "No alerts were saved. You need --seed-registry (not validate alone), "
+                "network access for live ClinVar, and an empty queue after Clear all cases."
+            )
+
+    if output:
+        payload = {
+            "passed": report.passed,
+            "sensitivity": report.sensitivity,
+            "specificity": report.specificity,
+            "results": [r.__dict__ for r in report.results],
+            "replay": report.replay.model_dump(mode="json"),
+        }
+        output.write_text(json.dumps(payload, indent=2))
+        click.echo(f"\nWrote validation report to {output}")

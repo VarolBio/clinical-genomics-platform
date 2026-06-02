@@ -10,6 +10,7 @@ import httpx
 
 from clinical_genomics.evidence.annotator import annotate_variant
 from clinical_genomics.evidence.models import VariantEvidenceBundle
+from clinical_genomics.ingestion.canonical import MonitoringStatus
 from clinical_genomics.models import GenomeBuild, VariantRecord
 from clinical_genomics.monitor.alerts import build_clinician_alert
 from clinical_genomics.monitor.diff import diff_evidence, has_meaningful_change
@@ -21,7 +22,7 @@ from clinical_genomics.monitor.models import (
 )
 from clinical_genomics.monitor.thresholds import ActionabilityConfig, assess_actionability
 from clinical_genomics.registry.db import (
-    get_latest_evidence,
+    get_baseline_evidence,
     list_tracked_variants,
     save_alert,
     save_evidence_snapshot,
@@ -95,7 +96,8 @@ def run_monitor(
     result = MonitorRunResult(run_id=run_id, started_at=started)
 
     if tracked_variants is None:
-        tracked_variants = _load_from_registry(database_url)
+        tracked_variants, load_errors = _load_from_registry(database_url)
+        result.errors.extend(load_errors)
 
     owns_client = client is None and not skip_remote
     http = client
@@ -139,11 +141,19 @@ def run_monitor(
     return result
 
 
-def _load_from_registry(database_url: str | None) -> list[TrackedVariant]:
+def _load_from_registry(database_url: str | None) -> tuple[list[TrackedVariant], list[str]]:
     rows = list_tracked_variants(database_url)
     tracked: list[TrackedVariant] = []
+    errors: list[str] = []
     for row in rows:
-        baseline = get_latest_evidence(row.vrs_id, database_url)
+        if row.monitoring_status != MonitoringStatus.MONITORED.value:
+            label = row.monitoring_status or "unmonitored"
+            errors.append(
+                f"UNMONITORED ({label}): {row.chrom}:{row.pos} {row.ref}>{row.alt} "
+                f"gene={row.gene_symbol or '?'} — {row.normalization_error or 'not monitored'}"
+            )
+            continue
+        baseline = get_baseline_evidence(row.vrs_id, database_url)
         if baseline is None:
             continue
         variant = VariantRecord(
@@ -163,4 +173,4 @@ def _load_from_registry(database_url: str | None) -> list[TrackedVariant]:
                 baseline=baseline,
             )
         )
-    return tracked
+    return tracked, errors
