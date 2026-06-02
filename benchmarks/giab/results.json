@@ -1,0 +1,195 @@
+{
+  "release": "NIST GIAB HG002 GRCh38 small-variant benchmark v4.2.1",
+  "data_dir": "/Users/bora/clinical-genomics-platform/.giab-data",
+  "urls": {
+    "vcf": "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/AshkenazimTrio/HG002_NA24385_son/NISTv4.2.1/GRCh38/HG002_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+    "bed": "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/AshkenazimTrio/HG002_NA24385_son/NISTv4.2.1/GRCh38/HG002_GRCh38_1_22_v4.2.1_benchmark_noinconsistent.bed"
+  },
+  "step0": "- **VCF ingest:** `clinical_genomics.ingestion.pipeline.ingest_vcf` / CLI `cgplatform ingest-vcf`\n- **Canonical norm + VRS:** `clinical_genomics.ingestion.canonical.resolve_canonical` (bcftools norm \u2192 VRS; failures \u2192 `normalization_failed`)\n- **Monitor:** `clinical_genomics.monitor.runner.run_monitor`\n- **Actionable genes:** `DEFAULT_ACTIONABLE_GENES` in `monitor/thresholds.py`\n- **UNMONITORED:** variants with `monitoring_status != monitored` surfaced in monitor `errors`\n- **Expected build:** GRCh38 (`GenomeBuild.GRCH38`)",
+  "test_b": {
+    "mode": "single pass max=150000",
+    "vcf_rows_seen": 155592,
+    "ingested": 150000,
+    "monitored": 150000,
+    "unmonitored": 0,
+    "monitored_rate": 100.0,
+    "unmonitored_rate": 0.0,
+    "round_trip_pass": true,
+    "elapsed_s": 46.17681288719177,
+    "failure_causes": []
+  },
+  "test_a": {
+    "ingested": 1043,
+    "monitored": 1043,
+    "unmonitored": 0,
+    "round_trip_pass": true,
+    "by_type": {
+      "snv": {
+        "total": 872,
+        "monitored": 872
+      },
+      "deletion": {
+        "total": 93,
+        "monitored": 93
+      },
+      "insertion": {
+        "total": 78,
+        "monitored": 78
+      }
+    },
+    "gene_counts": {
+      "EPCAM": 12,
+      "MSH2": 295,
+      "MSH6": 79,
+      "MLH1": 80,
+      "PMS2": 77,
+      "PTEN": 40,
+      "ATM": 159,
+      "BRCA2": 97,
+      "PALB2": 76,
+      "TP53": 19,
+      "BRCA1": 8,
+      "CHEK2": 101
+    },
+    "unmonitored_samples": [],
+    "clinvar_spot": {
+      "PALB2": [
+        {
+          "loc": "16:23604444 C>T",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "16:23605073 C>CA",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "16:23605142 C>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "16:23605893 T>C",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "16:23606618 C>T",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        }
+      ],
+      "ATM": [
+        {
+          "loc": "11:108223106 G>A",
+          "clinvar_matched": true,
+          "variation_id": "VCV000302240",
+          "significance": "Uncertain significance"
+        },
+        {
+          "loc": "11:108224493 A>G",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "11:108229287 A>G",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "11:108230007 A>T",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "11:108230765 A>G",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        }
+      ],
+      "CHEK2": [
+        {
+          "loc": "22:29083896 G>T",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "22:29083902 C>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "22:29084036 G>T",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "22:29084329 T>TG",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "22:29084412 T>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        }
+      ],
+      "PTEN": [
+        {
+          "loc": "10:87863959 G>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "10:87864104 T>-",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "10:87864144 G>C",
+          "clinvar_matched": true,
+          "variation_id": "VCV000440217",
+          "significance": "Pathogenic"
+        },
+        {
+          "loc": "10:87864665 G>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        },
+        {
+          "loc": "10:87866329 T>A",
+          "clinvar_matched": false,
+          "variation_id": null,
+          "significance": null
+        }
+      ]
+    }
+  },
+  "test_c": {
+    "variants_annotated": 80,
+    "alerts_created": 0,
+    "changes_detected": 1,
+    "log_only": 1,
+    "errors": [],
+    "alert_summaries": []
+  },
+  "verdict": "Test A processed 1043 panel variants in GIAB high-confidence regions; 1043 normalized to VRS and 0 were explicitly UNMONITORED (round-trip passed). Test B stress-run normalized 150,000 GIAB benchmark variants with 100.00% success at 46s (laptop cap \u2014 full benchmark has ~4.0M variants in GIAB BED; re-run without --max-variants for exhaustive Test B). This does **not** prove reclassification detection (archive study) or clinical validity; HG002 is a healthy benchmark genome, not a proband case."
+}

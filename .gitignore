@@ -19,6 +19,7 @@ htmlcov/
 
 # Data (never commit patient or large reference files)
 data/
+.giab-data/
 *.vcf
 *.vcf.gz
 *.bam

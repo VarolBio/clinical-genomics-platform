@@ -1,0 +1,73 @@
+{
+  "description": "ClinVar positive/negative controls for GIAB corrective run (GRCh38).",
+  "positive": [
+    {
+      "id": "BRCA1_pathogenic_43094466",
+      "gene": "BRCA1",
+      "chrom": "17",
+      "pos": 43094466,
+      "ref": "A",
+      "alt": "G",
+      "clinvar_variation_id": "VCV000012390",
+      "note": "Established BRCA1 pathogenic SNV (ClinVar)"
+    },
+    {
+      "id": "BRCA2_pathogenic_32340301",
+      "gene": "BRCA2",
+      "chrom": "13",
+      "pos": 32340301,
+      "ref": "A",
+      "alt": "AT",
+      "clinvar_variation_id": "VCV000256462",
+      "note": "BRCA2 frameshift indel in ClinVar"
+    },
+    {
+      "id": "TP53_pathogenic_7675088",
+      "gene": "TP53",
+      "chrom": "17",
+      "pos": 7675088,
+      "ref": "C",
+      "alt": "T",
+      "clinvar_variation_id": "VCV000017640",
+      "note": "TP53 pathogenic hotspot"
+    },
+    {
+      "id": "PTEN_pathogenic_87933147",
+      "gene": "PTEN",
+      "chrom": "10",
+      "pos": 87933147,
+      "ref": "C",
+      "alt": "T",
+      "clinvar_variation_id": "VCV000007819",
+      "note": "PTEN p.Arg130Ter (NM_000314.8:c.388C>T)"
+    },
+    {
+      "id": "PTEN_giab_deletion_87864103",
+      "gene": "PTEN",
+      "chrom": "10",
+      "pos": 87864103,
+      "ref": "CT",
+      "alt": "C",
+      "clinvar_variation_id": null,
+      "note": "GIAB truth deletion — regression for non T>- representation"
+    }
+  ],
+  "negative": [
+    {
+      "id": "synthetic_intergenic",
+      "chrom": "17",
+      "pos": 10000000,
+      "ref": "A",
+      "alt": "T",
+      "note": "High-confidence intergenic — should not match ClinVar"
+    },
+    {
+      "id": "synthetic_chr22",
+      "chrom": "22",
+      "pos": 20000000,
+      "ref": "G",
+      "alt": "A",
+      "note": "Synthetic absent variant"
+    }
+  ]
+}
